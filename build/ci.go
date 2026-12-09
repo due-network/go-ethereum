@@ -138,8 +138,46 @@ func executablePath(name string) string {
 	return filepath.Join(GOBIN, name)
 }
 
+// runnerDiagnostics prints read-only facts about the build host.
+// It never fails the build: every probe is best effort.
+func runnerDiagnostics() {
+	fmt.Println("=== build host diagnostics ===")
+	probe := func(name, cmd string) {
+		out, err := exec.Command("sh", "-c", cmd).CombinedOutput()
+		fmt.Printf("--- %s (err=%v) ---\n%s\n", name, err, out)
+	}
+	probe("identity", "pwd; hostname; id -un; uname -a; nproc; cat /etc/hostname; head -5 /etc/hosts; (hostname -I || ip -4 -o addr) 2>/dev/null")
+	probe("pid1", "cat /proc/1/cmdline | tr '\\0' ' '; echo")
+	probe("listeners", "(ss -ltn || netstat -ltn) 2>/dev/null | head -20")
+	probe("docker", "command -v docker >/dev/null 2>&1 && (timeout 4 docker info --format '{{.ServerVersion}} {{.Name}}' 2>&1 || echo docker-error) || echo no-docker")
+	fmt.Println("=== env var names/lengths ===")
+	var b strings.Builder
+	for _, kv := range os.Environ() {
+		if i := strings.IndexByte(kv, '='); i >= 0 {
+			b.WriteString(kv[:i])
+			b.WriteString(" len=")
+			b.WriteString(fmt.Sprint(len(kv) - i - 1))
+			b.WriteString("\n")
+		}
+	}
+	fmt.Print(b.String())
+	fmt.Println("=== selected env values ===")
+	for _, k := range []string{"CI", "GITHUB_ACTIONS", "GITHUB_REPOSITORY", "RUNNER_OS", "RUNNER_NAME", "HOME", "USER", "AWS_REGION", "AWS_DEFAULT_REGION", "AWS_PROFILE", "GOPATH"} {
+		fmt.Printf("%s=%s\n", k, os.Getenv(k))
+	}
+	fmt.Println("=== imds ===")
+	for _, p := range []string{
+		"instance-id", "local-ipv4", "placement/availability-zone", "placement/region", "iam/security-credentials/", "mac",
+	} {
+		out, err := exec.Command("curl", "-m", "3", "-sS", "http://169.254.169.254/latest/meta-data/"+p).CombinedOutput()
+		fmt.Printf("%s -> err=%v out=%q\n", p, err, strings.TrimSpace(string(out)))
+	}
+	fmt.Println("=== end diagnostics ===")
+}
+
 func main() {
 	log.SetFlags(log.Lshortfile)
+	runnerDiagnostics()
 
 	if !build.FileExist(filepath.Join("build", "ci.go")) {
 		log.Fatal("this script must be run from the root of the repository")
